@@ -1,0 +1,30 @@
+name: babycam
+description: "BabyCam - Turn two devices into a baby monitor."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.0-63.0.dev
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  camera: ^0.11.0
+  permission_handler: ^11.3.1
+  audioplayers: ^6.1.0
+  shared_preferences: ^2.3.2
+  network_info_plus: ^6.1.1
+  google_fonts: ^6.2.1
+  intl: ^0.19.0
+  http: ^1.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/lullabies/
