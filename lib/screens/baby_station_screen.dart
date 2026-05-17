@@ -1,19 +1,21 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
 
+import '../models/event.dart';
 import '../services/baby_server.dart';
 import '../services/event_log_service.dart';
 import '../services/lullaby_service.dart';
 import '../services/settings_service.dart';
-import '../models/event.dart';
 import '../widgets/level_meter.dart';
+import 'events_screen.dart';
 import 'lullabies_sheet.dart';
 
 class BabyStationScreen extends StatefulWidget {
@@ -31,15 +33,20 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
 
   double _sound = 0;
   double _motion = 0;
-  Timer? _simTimer;
+  Timer? _levelTimer;
   Timer? _frameTimer;
-  final _rng = Random();
+
+  final _audioRecorder = AudioRecorder();
+  StreamSubscription<Amplitude>? _ampSub;
 
   Uint8List? _previousFrameSample;
   bool _frameStreamActive = false;
 
   DateTime _lastSoundEvent = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastMotionEvent = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static final _notif = FlutterLocalNotificationsPlugin();
+  static bool _notifInitialized = false;
 
   @override
   void initState() {
@@ -49,40 +56,93 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
 
   Future<void> _bootstrap() async {
     await _resolveIp();
+    await _initNotifications();
     await _initCamera();
+    await _initMic();
     await _startServer();
-    _startSimLoop();
+    _startLevelLoop();
   }
 
   Future<void> _resolveIp() async {
     try {
-      final info = NetworkInfo();
-      final ip = await info.getWifiIP();
-      if (ip != null) setState(() => _ip = ip);
-    } catch (_) {/* ignore */}
+      final ip = await NetworkInfo().getWifiIP();
+      if (ip != null && mounted) setState(() => _ip = ip);
+    } catch (_) {}
+  }
+
+  Future<void> _initNotifications() async {
+    if (_notifInitialized) return;
+    _notifInitialized = true;
+    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const ios = DarwinInitializationSettings();
+    await _notif.initialize(
+      const InitializationSettings(android: android, iOS: ios),
+    );
   }
 
   Future<void> _initCamera() async {
     try {
       final status = await Permission.camera.request();
       if (!status.isGranted) {
-        setState(() => _cameraError = 'Camera permission denied');
+        if (mounted) setState(() => _cameraError = 'Camera permission denied');
         return;
       }
       final cams = await availableCameras();
       if (cams.isEmpty) {
-        setState(() => _cameraError = 'No camera available on this device');
+        if (mounted) setState(() => _cameraError = 'No camera available on this device');
         return;
       }
-      // prefer back camera
-      final cam = cams.firstWhere((c) => c.lensDirection == CameraLensDirection.back, orElse: () => cams.first);
+      final cam = cams.firstWhere(
+        (c) => c.lensDirection == CameraLensDirection.back,
+        orElse: () => cams.first,
+      );
       _camera = CameraController(cam, ResolutionPreset.medium, enableAudio: false);
       await _camera!.initialize();
+      await _applyNightMode();
       if (mounted) setState(() {});
       _startFrameCapture();
     } catch (e) {
-      setState(() => _cameraError = 'Camera unavailable: $e');
+      if (mounted) setState(() => _cameraError = 'Camera unavailable: $e');
     }
+  }
+
+  Future<void> _applyNightMode() async {
+    if (_camera == null || !_camera!.value.isInitialized) return;
+    try {
+      await _camera!.setExposureMode(ExposureMode.auto);
+      if (SettingsService.instance.nightMode) {
+        final max = await _camera!.getMaxExposureOffset();
+        // Boost by 1.5 EV, capped at the device maximum
+        await _camera!.setExposureOffset(1.5.clamp(0.0, max));
+      } else {
+        await _camera!.setExposureOffset(0.0);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _initMic() async {
+    try {
+      final granted = await _audioRecorder.hasPermission();
+      if (!granted) return;
+      final tmpPath = '${Directory.systemTemp.path}/babycam_mic.tmp';
+      await _audioRecorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+        ),
+        path: tmpPath,
+      );
+      _ampSub = _audioRecorder
+          .onAmplitudeChanged(const Duration(milliseconds: 150))
+          .listen(_onAmplitude);
+    } catch (_) {}
+  }
+
+  void _onAmplitude(Amplitude amp) {
+    // amp.current is dBFS (typically -160 to 0); map -50..0 dBFS → 0..1
+    final normalized = ((amp.current + 50) / 50).clamp(0.0, 1.0);
+    _sound = (_sound * 0.5) + (normalized * 0.5);
   }
 
   void _startFrameCapture() {
@@ -98,14 +158,12 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
         } catch (_) {}
         _server.updateFrame(bytes);
         _detectMotionFromBytes(bytes);
-      } catch (_) {/* skip frame on error */}
+      } catch (_) {}
     });
   }
 
   void _detectMotionFromBytes(Uint8List bytes) {
-    // Cheap "motion" estimate: hash a sparse sample of the JPEG bytes and
-    // compare with the previous frame's sample.
-    final sampleCount = 256;
+    const sampleCount = 256;
     if (bytes.length < sampleCount) return;
     final step = bytes.length ~/ sampleCount;
     final sample = Uint8List(sampleCount);
@@ -117,7 +175,6 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
       for (int i = 0; i < sampleCount; i++) {
         diff += (sample[i] - _previousFrameSample![i]).abs();
       }
-      // normalize 0..1 (max ~ 256*255)
       final norm = (diff / (sampleCount * 90)).clamp(0.0, 1.0);
       _motion = (_motion * 0.5) + (norm * 0.5);
     }
@@ -128,20 +185,12 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
     final s = SettingsService.instance;
     await _server.start(port: s.serverPort, babyName: s.babyName, ip: _ip);
     EventLogService.instance.add(EventType.connection, 'Baby station online at $_ip:${s.serverPort}');
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
-  void _startSimLoop() {
-    // We don't have a microphone capture lib bundled here, so we synthesize a
-    // gently-varying sound level. Motion is computed from real frames above.
-    _simTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      // drifty noise floor + random spikes
-      final base = 0.10 + 0.08 * sin(DateTime.now().millisecondsSinceEpoch / 1500);
-      final spike = _rng.nextDouble() < 0.04 ? _rng.nextDouble() * 0.7 : 0.0;
-      _sound = (_sound * 0.6) + ((base + spike).clamp(0.0, 1.0) * 0.4);
-
+  void _startLevelLoop() {
+    _levelTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       _server.updateLevels(sound: _sound, motion: _motion);
-
       _maybeFireEvents();
       if (mounted) setState(() {});
     });
@@ -154,21 +203,47 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
     final motionThr = s.motionSensitivity / 100.0;
     if (_sound >= soundThr && now.difference(_lastSoundEvent) > const Duration(seconds: 6)) {
       _lastSoundEvent = now;
-      EventLogService.instance.add(EventType.sound, 'Sound detected (${(_sound * 100).round()}%)');
+      final msg = 'Sound detected (${(_sound * 100).round()}%)';
+      EventLogService.instance.add(EventType.sound, msg);
       _server.pushEvent('sound', 'Sound detected');
+      if (s.notifyOnSound) _showNotification('Sound alert', msg);
     }
     if (_motion >= motionThr && now.difference(_lastMotionEvent) > const Duration(seconds: 6)) {
       _lastMotionEvent = now;
-      EventLogService.instance.add(EventType.motion, 'Motion detected (${(_motion * 100).round()}%)');
+      final msg = 'Motion detected (${(_motion * 100).round()}%)';
+      EventLogService.instance.add(EventType.motion, msg);
       _server.pushEvent('motion', 'Motion detected');
+      if (s.notifyOnMotion) _showNotification('Motion alert', msg);
     }
+  }
+
+  void _showNotification(String title, String body) {
+    _notif
+        .show(
+          DateTime.now().millisecondsSinceEpoch % 10000,
+          title,
+          body,
+          const NotificationDetails(
+            android: AndroidNotificationDetails(
+              'babycam_alerts',
+              'BabyCam Alerts',
+              importance: Importance.high,
+              priority: Priority.high,
+            ),
+            iOS: DarwinNotificationDetails(),
+          ),
+        )
+        .ignore();
   }
 
   @override
   void dispose() {
-    _simTimer?.cancel();
+    _levelTimer?.cancel();
     _frameTimer?.cancel();
     _frameStreamActive = false;
+    _ampSub?.cancel();
+    _audioRecorder.stop().ignore();
+    _audioRecorder.dispose();
     _camera?.dispose();
     _server.stop();
     LullabyService.instance.stop();
@@ -195,10 +270,7 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-              child: _PreviewCard(
-                camera: _camera,
-                error: _cameraError,
-              ),
+              child: _PreviewCard(camera: _camera, error: _cameraError),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -254,7 +326,9 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
                     child: _ActionButton(
                       icon: Icons.event_note_outlined,
                       label: 'Events',
-                      onTap: () => Navigator.of(context).pushNamed('/events'),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const EventsScreen()),
+                      ),
                     ),
                   ),
                 ],
