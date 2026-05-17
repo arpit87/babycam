@@ -63,7 +63,7 @@ class ParentClient extends ChangeNotifier {
           baby: j['baby'] as String? ?? 'Baby',
           sound: (j['sound'] as num?)?.toDouble() ?? 0,
           motion: (j['motion'] as num?)?.toDouble() ?? 0,
-          ts: DateTime.fromMillisecondsSinceEpoch(j['ts'] as int),
+          ts: DateTime.fromMillisecondsSinceEpoch((j['ts'] as int?) ?? DateTime.now().millisecondsSinceEpoch),
           hasFrame: j['hasFrame'] as bool? ?? false,
         );
         connected = true;

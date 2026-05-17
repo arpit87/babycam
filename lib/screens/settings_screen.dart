@@ -97,7 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             keyboardType: TextInputType.number,
             onSubmit: (s) {
               final p = int.tryParse(s);
-              if (p != null && p > 1024 && p < 65535) {
+              if (p != null && p > 1024 && p <= 65535) {
                 _settings.update(serverPort: p);
               }
             },

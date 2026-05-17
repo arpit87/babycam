@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/event.dart';
+
 /// Minimal HTTP server that exposes baby station status and the latest
 /// camera frame as JPEG so a parent device on the same WiFi can poll it.
 ///
@@ -51,10 +53,10 @@ class BabyServer extends ChangeNotifier {
     if (motion != null) _motionLevel = motion;
   }
 
-  void pushEvent(String type, String message) {
+  void pushEvent(EventType type, String message) {
     _events.add({
       't': DateTime.now().millisecondsSinceEpoch,
-      'k': type,
+      'k': type.index,
       'm': message,
     });
     if (_events.length > 50) _events.removeAt(0);

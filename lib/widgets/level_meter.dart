@@ -50,31 +50,33 @@ class LevelMeter extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: Stack(
-              children: [
-                Container(
-                    height: 8, color: Colors.white.withValues(alpha: 0.06)),
-                FractionallySizedBox(
-                  widthFactor: level.clamp(0.0, 1.0),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 100),
-                    height: 8,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [color.withValues(alpha: 0.6), color],
+          LayoutBuilder(
+            builder: (context, constraints) => ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: Stack(
+                children: [
+                  Container(
+                      height: 8, color: Colors.white.withValues(alpha: 0.06)),
+                  FractionallySizedBox(
+                    widthFactor: level.clamp(0.0, 1.0),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 100),
+                      height: 8,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [color.withValues(alpha: 0.6), color],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                Positioned(
-                  left: (MediaQuery.of(context).size.width - 60) * threshold,
-                  top: 0,
-                  bottom: 0,
-                  child: Container(width: 2, color: Colors.white.withValues(alpha: 0.6)),
-                ),
-              ],
+                  Positioned(
+                    left: constraints.maxWidth * threshold,
+                    top: 0,
+                    bottom: 0,
+                    child: Container(width: 2, color: Colors.white.withValues(alpha: 0.6)),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

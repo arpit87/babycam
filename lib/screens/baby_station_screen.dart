@@ -14,6 +14,7 @@ import '../services/lullaby_service.dart';
 import '../services/settings_service.dart';
 import '../models/event.dart';
 import '../widgets/level_meter.dart';
+import 'events_screen.dart';
 import 'lullabies_sheet.dart';
 
 class BabyStationScreen extends StatefulWidget {
@@ -155,12 +156,12 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
     if (_sound >= soundThr && now.difference(_lastSoundEvent) > const Duration(seconds: 6)) {
       _lastSoundEvent = now;
       EventLogService.instance.add(EventType.sound, 'Sound detected (${(_sound * 100).round()}%)');
-      _server.pushEvent('sound', 'Sound detected');
+      _server.pushEvent(EventType.sound, 'Sound detected');
     }
     if (_motion >= motionThr && now.difference(_lastMotionEvent) > const Duration(seconds: 6)) {
       _lastMotionEvent = now;
       EventLogService.instance.add(EventType.motion, 'Motion detected (${(_motion * 100).round()}%)');
-      _server.pushEvent('motion', 'Motion detected');
+      _server.pushEvent(EventType.motion, 'Motion detected');
     }
   }
 
@@ -254,7 +255,9 @@ class _BabyStationScreenState extends State<BabyStationScreen> {
                     child: _ActionButton(
                       icon: Icons.event_note_outlined,
                       label: 'Events',
-                      onTap: () => Navigator.of(context).pushNamed('/events'),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const EventsScreen()),
+                      ),
                     ),
                   ),
                 ],
